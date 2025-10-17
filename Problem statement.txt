@@ -1,0 +1,1463 @@
+Project: LLM Code Deployment
+In this project, students will build an application that can build, deploy, update an application!
+
+Build. The student:
+receives & verifies a request containing an app brief
+uses an LLM-assisted generator to build the app,
+deployes to GitHub Pages,
+then pings an evaluation API with repo details
+Evaluate. The instructors:
+run automated static, dynamic (Playwright), and and LLM checks
+store and publish the results after the deadline
+send a second request tailored to the student’s codebase
+Revise. The student
+verifies secret
+updates the app based on the request
+re‑deploys Pages
+then pings a second evaluation API with repo metadata.
+Request
+The request is a JSON file like this:
+
+{
+  // Student email ID
+  "email": "student@example.com",
+  // Student-provided secret
+  "secret": "...",
+  // A unique task ID.
+  "task": "captcha-solver-...",
+  // There will be multiple rounds per task. This is the round index
+  "round": 1,
+  // Pass this nonce back to the evaluation URL below
+  "nonce": "ab12-...",
+  // brief: mentions what the app needs to do
+  "brief": "Create a captcha solver that handles ?url=https://.../image.png. Default to attached sample.",
+  // checks: mention how it will be evaluated
+  "checks": [
+    "Repo has MIT license"
+    "README.md is professional",
+    "Page displays captcha URL passed at ?url=...",
+    "Page displays solved captcha text within 15 seconds",
+  ],
+  // Send repo & commit details to the URL below
+  "evaluation_url": "https://example.com/notify",
+  // Attachments will be encoded as data URIs
+  "attachments": [{ "name": "sample.png", "url": "data:image/png;base64,iVBORw..." }]
+}
+Copy to clipboardErrorCopied
+Build
+Students will:
+
+Host an API endpoint that accepts a JSON POST sent via:
+curl https://example.com/api-endpoint \
+  -H "Content-Type: application/json" \
+  -d '{"brief": "...", ...}'
+Copy to clipboardErrorCopied
+Check if the secret matches what they had shared in the Google Form.
+Send a HTTP 200 JSON response
+Parse the request and attachments. Use LLMs to generate minimal app.
+Create a repo & push.
+Use the GitHub API / CLI app with a personal access token.
+Use a unique repo name based on .task.
+Make your repo public
+Add an MIT LICENSE at repo root
+Enable GitHub Pages and make it reachable (200 OK)
+Avoid secrets in git history (trufflehog, gitleaks)
+Write a complete README.md (summary, setup, usage, code explanation, license)
+Enable GitHub Pages
+POST to evaluation.url (header: Content-Type: application/json), within 10 minutes of the request, this JSON structure:
+{
+  // Copy these from the request
+  "email": "...",
+  "task": "captcha-solver-...",
+  "round": 1,
+  "nonce": "ab12-...",
+  // Send these based on your GitHub repo and commit
+  "repo_url": "https://github.com/user/repo",
+  "commit_sha": "abc123",
+  "pages_url": "https://user.github.io/repo/",
+}
+Copy to clipboardErrorCopied
+Ensure a HTTP 200 response. On error, re-submit with a 1, 2, 4, 8, … second delay.
+Revise
+Students will:
+
+Accept a second POST request ({"round": 2}) to add/modify features, refactor the code, etc.
+Verify the secret
+Send a HTTP 200 JSON response
+Modify the repo based on the brief (e.g. “handle SVG images”)
+Update README.md accordingly
+Modify code accordingly & push to redeploy GitHub pages
+POST to the same evaluation.url with {"round": 2}, within 10 minutes of the request
+Ensure a HTTP 200 response.
+Evaluate
+Instructors will:
+
+Publish a Google Form where students can submit their API URLs, their secret, and their GitHub repo URLs
+For each submission, create a unique task request.
+POST the request to their latest API URL.
+If the response is not HTTP 200, try up to 3 times over 3-24 hours. Then fail.
+Accept POST requests on the evaluation_url. Add it to queue to evaluate and return a HTTP 200 response.
+Evaluate the repo based on the task-specific as well as common checks and log these.
+Repo-level rule-based checks (e.g. LICENSE is MIT)
+LLM-based static checks (e.g. code quality, README.md quality)
+Dynamic checks (e.g. use Playwright to load your page, run and test your app)
+Save the results in a results table.
+For all {"round": 1} requests, generate and POST a unique round 2 task request (even if checks failed).
+Publish the database after the deadline.
+Instructors may, at their discretion, send up to 3 such tasks.
+
+[!WARNING] Stuff below this is work in progress. Some stuff may change.
+
+Evaluation Script
+Setup:
+
+Download the submissions as a submissions.csv with timestamp,email,endpoint,secret columns.
+Set up a remote database with tables:
+tasks for tasks sent. Updated by round1.py, round2.py. Fields: timestamp,email,task,round,nonce,brief,attachments,checks,evaluation_url,endpoint,statuscode,secret
+repos submitted. Updated by evaluation_url API. Fields: timestamp,email,task,round,nonce,repo_url,commit_sha,pages_url
+results evaluated. Updated by evaluate.py. Fields: timestamp,email,email,task,round,repo_url,commit_sha,pages_url,check,score,reason,logs
+Create a series of parametrizable task templates
+Evaluation scripts:
+
+Create a round1.py script. For each submissions.csv row, it will:
+Skip if tasks table has a matching email, secret, round=1 - indicating a succesful round 1
+Generate the task with fields:
+email
+task: {template.id}-{hash({ brief, attachments })[:5]}
+round: 1
+nonce: UUID7
+brief + attachments + checks: randomly picked from task templates and parametrized with seed (email, YYYY-MM-DD-HH), expiring hourly
+evaluation_url: #TODO
+POST it to the endpoint and receive the HTTP status code
+Log into the tasks table
+Create an evaluation_url API endpoint. This will:
+Accept a JSON payload
+If the tasks table has a matching email, task, round, nonce, insert these fields along with repo_url, commit_sha, pages_url, into the repos table and return a HTTP 200.
+Else return a HTTP 400 with reason.
+Create an evaluate.py script. It will go through each row in repos and:
+Check if the repo_url was created after task request time
+Check if repo_url@commit_sha has an MIT LICENSE in the root folder
+Send the README.md at repo_url@commit_sha to an LLM for document quality evaluation
+Send the code at repo_url@commit_sha to an LLM for code quality evaluation
+Use PlayWright to visit pages_url run a series of checks based on the templates
+Log into the results
+Create a round2.py script. For each row in the repos table, it will:
+Skip if results table has a matching email, task, round=2 - indicating a succesful round 2
+Generate a task with the same fields as round1.py, except:
+brief + attachments + checks: randomly picked from the same task template but for round 2
+POST it to the endpoint and receive the HTTP status code
+Log into the tasks table
+Sample task templates:
+
+id: sum-of-sales
+brief: Publish a single-page site that fetches data.csv from attachments, sums its sales column, sets the title to "Sales Summary ${seed}", displays the total inside #total-sales, and loads Bootstrap 5 from jsdelivr.
+attachments:
+  - name: data.csv
+    url: data:text/csv;base64,${seed}
+checks:
+  - js: document.title === `Sales Summary ${seed}`
+  - js: !!document.querySelector("link[href*='bootstrap']")
+  - js: Math.abs(parseFloat(document.querySelector("#total-sales").textContent) - ${result}) < 0.01
+round2:
+  - brief: Add a Bootstrap table #product-sales that lists each product with its total sales and keeps #total-sales accurate after render.
+    checks:
+      - js: document.querySelectorAll("#product-sales tbody tr").length >= 1
+      - js: >-
+          (() => {
+            const rows = [...document.querySelectorAll("#product-sales tbody tr td:last-child")];
+            const sum = rows.reduce((acc, cell) => acc + parseFloat(cell.textContent), 0);
+            return Math.abs(sum - ${result}) < 0.01;
+          })()
+  - brief: Introduce a currency select #currency-picker that converts the computed total using rates.json from attachments and mirrors the active currency inside #total-currency.
+    attachments:
+      - name: rates.json
+        url: data:application/json;base64,${seed}
+    checks:
+      - js: !!document.querySelector("#currency-picker option[value='USD']")
+      - js: !!document.querySelector("#total-currency")
+  - brief: Allow filtering by region via #region-filter, update #total-sales with the filtered sum, and set data-region on that element to the active choice.
+    checks:
+      - js: document.querySelector("#region-filter").tagName === "SELECT"
+      - js: document.querySelector("#total-sales").dataset.region !== undefined
+Copy to clipboardErrorCopied
+id: markdown-to-html
+brief: Publish a static page that converts input.md from attachments to HTML with marked, renders it inside #markdown-output, and loads highlight.js for code blocks.
+attachments:
+  - name: input.md
+    url: data:text/markdown;base64,${seed}
+checks:
+  - js: !!document.querySelector("script[src*='marked']")
+  - js: !!document.querySelector("script[src*='highlight.js']")
+  - js: document.querySelector("#markdown-output").innerHTML.includes("<h")
+round2:
+  - brief: Add tabs #markdown-tabs that switch between rendered HTML in #markdown-output and the original Markdown in #markdown-source while keeping content in sync.
+    checks:
+      - js: document.querySelectorAll("#markdown-tabs button").length >= 2
+      - js: document.querySelector("#markdown-source").textContent.trim().length > 0
+  - brief: Support loading Markdown from a ?url= parameter when present and fall back to the attachment otherwise, showing the active source in #markdown-source-label.
+    checks:
+      - js: document.querySelector("#markdown-source-label").textContent.length > 0
+      - js: !!document.querySelector("script").textContent.includes("fetch(")
+  - brief: Display a live word count badge #markdown-word-count that updates after every render and formats numbers with Intl.NumberFormat.
+    checks:
+      - js: document.querySelector("#markdown-word-count").textContent.includes(",")
+      - js: !!document.querySelector("script").textContent.includes("Intl.NumberFormat")
+Copy to clipboardErrorCopied
+id: github-user-created
+brief: Publish a Bootstrap page with form id="github-user-${seed}" that fetches a GitHub username, optionally uses ?token=, and displays the account creation date in YYYY-MM-DD UTC inside #github-created-at.
+checks:
+  - js: document.querySelector("#github-user-${seed}").tagName === "FORM"
+  - js: document.querySelector("#github-created-at").textContent.includes("20")
+  - js: !!document.querySelector("script").textContent.includes("https://api.github.com/users/")
+round2:
+  - brief: Show an aria-live alert #github-status that reports when a lookup starts, succeeds, or fails.
+    checks:
+      - js: document.querySelector("#github-status").getAttribute("aria-live") === "polite"
+      - js: !!document.querySelector("script").textContent.includes("github-status")
+  - brief: Display the account age in whole years inside #github-account-age alongside the creation date.
+    checks:
+      - js: parseInt(document.querySelector("#github-account-age").textContent, 10) >= 0
+      - js: document.querySelector("#github-account-age").textContent.toLowerCase().includes("years")
+  - brief: Cache the last successful lookup in localStorage under "github-user-${seed}" and repopulate the form on load.
+    checks:
+      - js: !!document.querySelector("script").textContent.includes("localStorage.setItem(\"github-user-${seed}\"")
+      - js: !!document.querySelector("script").textContent.includes("localStorage.getItem(\"github-user-${seed}\"")
+
+
+
+Answer workik Ai gave me, you can use it as a reference :
+
+
+app.py :                                                                                                                      from flask import Flask, request, jsonify
+import os
+import json
+import hashlib
+import subprocess
+import requests
+import time
+from datetime import datetime
+import anthropic
+import base64
+import re
+
+app = Flask(__name__)
+
+# Configuration
+STUDENT_EMAIL = os.getenv("STUDENT_EMAIL", "student@example.com")
+STUDENT_SECRET = os.getenv("STUDENT_SECRET", "your-secret-here")
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
+GITHUB_USERNAME = os.getenv("GITHUB_USERNAME")
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
+
+client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+
+def verify_secret(secret):
+    """Verify the request secret matches our stored secret"""
+    return secret == STUDENT_SECRET
+
+def generate_app_with_llm(brief, checks, attachments):
+    """Use Claude to generate the application code"""
+    
+    # Prepare attachment information
+    attachment_info = ""
+    for att in attachments:
+        attachment_info += f"\n- {att['name']}: {att['url'][:100]}..."
+    
+    prompt = f"""You are an expert web developer. Create a complete, production-ready single-page web application based on this brief:
+
+BRIEF: {brief}
+
+CHECKS (your app must pass these):
+{chr(10).join(f'- {check}' for check in checks)}
+
+ATTACHMENTS:
+{attachment_info}
+
+Requirements:
+1. Create a single HTML file with embedded CSS and JavaScript
+2. Use CDN links for any libraries (Bootstrap, marked, highlight.js, etc.)
+3. Make it clean, professional, and fully functional
+4. Handle errors gracefully
+5. Include comments explaining key sections
+6. Ensure all check requirements are met
+
+Return ONLY the complete HTML code, no explanations."""
+
+    message = client.messages.create(
+        model="claude-sonnet-4-20250514",
+        max_tokens=4000,
+        messages=[{"role": "user", "content": prompt}]
+    )
+    
+    return message.content[0].text
+
+def create_github_repo(task_id, html_content, readme_content):
+    """Create a GitHub repository and push code"""
+    
+    repo_name = f"task-{task_id}"
+    
+    # Create local directory
+    os.makedirs(repo_name, exist_ok=True)
+    os.chdir(repo_name)
+    
+    # Initialize git
+    subprocess.run(["git", "init"], check=True)
+    subprocess.run(["git", "config", "user.name", GITHUB_USERNAME], check=True)
+    subprocess.run(["git", "config", "user.email", STUDENT_EMAIL], check=True)
+    
+    # Write files
+    with open("index.html", "w") as f:
+        f.write(html_content)
+    
+    with open("README.md", "w") as f:
+        f.write(readme_content)
+    
+    # Add MIT License
+    mit_license = """MIT License
+
+Copyright (c) 2025
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
+    
+    with open("LICENSE", "w") as f:
+        f.write(mit_license)
+    
+    # Commit
+    subprocess.run(["git", "add", "."], check=True)
+    subprocess.run(["git", "commit", "-m", "Initial commit"], check=True)
+    
+    # Create GitHub repo via API
+    headers = {
+        "Authorization": f"token {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github.v3+json"
+    }
+    
+    data = {
+        "name": repo_name,
+        "description": f"Generated app for task {task_id}",
+        "private": False,
+        "auto_init": False
+    }
+    
+    response = requests.post(
+        "https://api.github.com/user/repos",
+        headers=headers,
+        json=data
+    )
+    
+    if response.status_code not in [200, 201]:
+        raise Exception(f"Failed to create repo: {response.text}")
+    
+    repo_data = response.json()
+    repo_url = repo_data["html_url"]
+    
+    # Push to GitHub
+    remote_url = f"https://{GITHUB_TOKEN}@github.com/{GITHUB_USERNAME}/{repo_name}.git"
+    subprocess.run(["git", "remote", "add", "origin", remote_url], check=True)
+    subprocess.run(["git", "branch", "-M", "main"], check=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], check=True)
+    
+    # Enable GitHub Pages
+    pages_data = {
+        "source": {
+            "branch": "main",
+            "path": "/"
+        }
+    }
+    
+    pages_response = requests.post(
+        f"https://api.github.com/repos/{GITHUB_USERNAME}/{repo_name}/pages",
+        headers=headers,
+        json=pages_data
+    )
+    
+    # Get commit SHA
+    commit_sha = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+    
+    # Return to parent directory
+    os.chdir("..")
+    
+    pages_url = f"https://{GITHUB_USERNAME}.github.io/{repo_name}/"
+    
+    return repo_url, commit_sha, pages_url
+
+def generate_readme(brief, checks, task_id):
+    """Generate a professional README.md"""
+    
+    prompt = f"""Create a professional README.md for a web application with this brief:
+
+{brief}
+
+The app must meet these requirements:
+{chr(10).join(f'- {check}' for check in checks)}
+
+Include these sections:
+1. Project Title and Description
+2. Features
+3. Setup Instructions
+4. Usage Guide
+5. Code Explanation (brief overview of how it works)
+6. License (mention MIT)
+
+Make it clear, professional, and helpful."""
+
+    message = client.messages.create(
+        model="claude-sonnet-4-20250514",
+        max_tokens=2000,
+        messages=[{"role": "user", "content": prompt}]
+    )
+    
+    return message.content[0].text
+
+def notify_evaluation(evaluation_url, email, task, round_num, nonce, repo_url, commit_sha, pages_url):
+    """Send notification to evaluation API with exponential backoff"""
+    
+    payload = {
+        "email": email,
+        "task": task,
+        "round": round_num,
+        "nonce": nonce,
+        "repo_url": repo_url,
+        "commit_sha": commit_sha,
+        "pages_url": pages_url
+    }
+    
+    headers = {"Content-Type": "application/json"}
+    
+    delays = [1, 2, 4, 8, 16]
+    
+    for attempt, delay in enumerate(delays):
+        try:
+            response = requests.post(evaluation_url, json=payload, headers=headers, timeout=30)
+            if response.status_code == 200:
+                return True
+            print(f"Attempt {attempt + 1} failed with status {response.status_code}")
+        except Exception as e:
+            print(f"Attempt {attempt + 1} failed with error: {e}")
+        
+        if attempt < len(delays) - 1:
+            time.sleep(delay)
+    
+    return False
+
+@app.route('/api/deploy', methods=['POST'])
+def deploy():
+    """Main endpoint to receive task requests"""
+    
+    try:
+        data = request.get_json()
+        
+        # Validate required fields
+        required_fields = ['email', 'secret', 'task', 'round', 'nonce', 'brief', 'checks', 'evaluation_url']
+        for field in required_fields:
+            if field not in data:
+                return jsonify({"error": f"Missing field: {field}"}), 400
+        
+        # Verify secret
+        if not verify_secret(data['secret']):
+            return jsonify({"error": "Invalid secret"}), 403
+        
+        # Verify email
+        if data['email'] != STUDENT_EMAIL:
+            return jsonify({"error": "Email mismatch"}), 403
+        
+        print(f"Processing task {data['task']} round {data['round']}")
+        
+        # Extract data
+        task_id = data['task']
+        round_num = data['round']
+        brief = data['brief']
+        checks = data['checks']
+        attachments = data.get('attachments', [])
+        evaluation_url = data['evaluation_url']
+        nonce = data['nonce']
+        email = data['email']
+        
+        # Generate README
+        readme_content = generate_readme(brief, checks, task_id)
+        
+        # Generate app with LLM
+        html_content = generate_app_with_llm(brief, checks, attachments)
+        
+        # Extract just the HTML if wrapped in markdown
+        if "```html" in html_content:
+            html_content = re.search(r'```html\n(.*?)```', html_content, re.DOTALL).group(1)
+        elif "```" in html_content:
+            html_content = re.search(r'```\n(.*?)```', html_content, re.DOTALL).group(1)
+        
+        # Create repo and deploy
+        repo_url, commit_sha, pages_url = create_github_repo(task_id, html_content, readme_content)
+        
+        print(f"Deployed to {pages_url}")
+        
+        # Notify evaluation API
+        success = notify_evaluation(
+            evaluation_url, email, task_id, round_num, 
+            nonce, repo_url, commit_sha, pages_url
+        )
+        
+        if success:
+            print("Successfully notified evaluation API")
+        else:
+            print("Failed to notify evaluation API after all retries")
+        
+        return jsonify({
+            "status": "success",
+            "repo_url": repo_url,
+            "commit_sha": commit_sha,
+            "pages_url": pages_url
+        }), 200
+        
+    except Exception as e:
+        print(f"Error: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/health', methods=['GET'])
+def health():
+    """Health check endpoint"""
+    return jsonify({"status": "healthy"}), 200
+
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000, debug=True)                                                                                                                                                                requirementa.txt content :                                                                                                    from flask import Flask, request, jsonify
+import os
+import json
+import hashlib
+import subprocess
+import requests
+import time
+from datetime import datetime
+import anthropic
+import base64
+import re
+
+app = Flask(__name__)
+
+# Configuration
+STUDENT_EMAIL = os.getenv("STUDENT_EMAIL", "student@example.com")
+STUDENT_SECRET = os.getenv("STUDENT_SECRET", "your-secret-here")
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
+GITHUB_USERNAME = os.getenv("GITHUB_USERNAME")
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
+
+client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+
+def verify_secret(secret):
+    """Verify the request secret matches our stored secret"""
+    return secret == STUDENT_SECRET
+
+def generate_app_with_llm(brief, checks, attachments):
+    """Use Claude to generate the application code"""
+    
+    # Prepare attachment information
+    attachment_info = ""
+    for att in attachments:
+        attachment_info += f"\n- {att['name']}: {att['url'][:100]}..."
+    
+    prompt = f"""You are an expert web developer. Create a complete, production-ready single-page web application based on this brief:
+
+BRIEF: {brief}
+
+CHECKS (your app must pass these):
+{chr(10).join(f'- {check}' for check in checks)}
+
+ATTACHMENTS:
+{attachment_info}
+
+Requirements:
+1. Create a single HTML file with embedded CSS and JavaScript
+2. Use CDN links for any libraries (Bootstrap, marked, highlight.js, etc.)
+3. Make it clean, professional, and fully functional
+4. Handle errors gracefully
+5. Include comments explaining key sections
+6. Ensure all check requirements are met
+
+Return ONLY the complete HTML code, no explanations."""
+
+    message = client.messages.create(
+        model="claude-sonnet-4-20250514",
+        max_tokens=4000,
+        messages=[{"role": "user", "content": prompt}]
+    )
+    
+    return message.content[0].text
+
+def create_github_repo(task_id, html_content, readme_content):
+    """Create a GitHub repository and push code"""
+    
+    repo_name = f"task-{task_id}"
+    
+    # Create local directory
+    os.makedirs(repo_name, exist_ok=True)
+    os.chdir(repo_name)
+    
+    # Initialize git
+    subprocess.run(["git", "init"], check=True)
+    subprocess.run(["git", "config", "user.name", GITHUB_USERNAME], check=True)
+    subprocess.run(["git", "config", "user.email", STUDENT_EMAIL], check=True)
+    
+    # Write files
+    with open("index.html", "w") as f:
+        f.write(html_content)
+    
+    with open("README.md", "w") as f:
+        f.write(readme_content)
+    
+    # Add MIT License
+    mit_license = """MIT License
+
+Copyright (c) 2025
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
+    
+    with open("LICENSE", "w") as f:
+        f.write(mit_license)
+    
+    # Commit
+    subprocess.run(["git", "add", "."], check=True)
+    subprocess.run(["git", "commit", "-m", "Initial commit"], check=True)
+    
+    # Create GitHub repo via API
+    headers = {
+        "Authorization": f"token {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github.v3+json"
+    }
+    
+    data = {
+        "name": repo_name,
+        "description": f"Generated app for task {task_id}",
+        "private": False,
+        "auto_init": False
+    }
+    
+    response = requests.post(
+        "https://api.github.com/user/repos",
+        headers=headers,
+        json=data
+    )
+    
+    if response.status_code not in [200, 201]:
+        raise Exception(f"Failed to create repo: {response.text}")
+    
+    repo_data = response.json()
+    repo_url = repo_data["html_url"]
+    
+    # Push to GitHub
+    remote_url = f"https://{GITHUB_TOKEN}@github.com/{GITHUB_USERNAME}/{repo_name}.git"
+    subprocess.run(["git", "remote", "add", "origin", remote_url], check=True)
+    subprocess.run(["git", "branch", "-M", "main"], check=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], check=True)
+    
+    # Enable GitHub Pages
+    pages_data = {
+        "source": {
+            "branch": "main",
+            "path": "/"
+        }
+    }
+    
+    pages_response = requests.post(
+        f"https://api.github.com/repos/{GITHUB_USERNAME}/{repo_name}/pages",
+        headers=headers,
+        json=pages_data
+    )
+    
+    # Get commit SHA
+    commit_sha = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+    
+    # Return to parent directory
+    os.chdir("..")
+    
+    pages_url = f"https://{GITHUB_USERNAME}.github.io/{repo_name}/"
+    
+    return repo_url, commit_sha, pages_url
+
+def generate_readme(brief, checks, task_id):
+    """Generate a professional README.md"""
+    
+    prompt = f"""Create a professional README.md for a web application with this brief:
+
+{brief}
+
+The app must meet these requirements:
+{chr(10).join(f'- {check}' for check in checks)}
+
+Include these sections:
+1. Project Title and Description
+2. Features
+3. Setup Instructions
+4. Usage Guide
+5. Code Explanation (brief overview of how it works)
+6. License (mention MIT)
+
+Make it clear, professional, and helpful."""
+
+    message = client.messages.create(
+        model="claude-sonnet-4-20250514",
+        max_tokens=2000,
+        messages=[{"role": "user", "content": prompt}]
+    )
+    
+    return message.content[0].text
+
+def notify_evaluation(evaluation_url, email, task, round_num, nonce, repo_url, commit_sha, pages_url):
+    """Send notification to evaluation API with exponential backoff"""
+    
+    payload = {
+        "email": email,
+        "task": task,
+        "round": round_num,
+        "nonce": nonce,
+        "repo_url": repo_url,
+        "commit_sha": commit_sha,
+        "pages_url": pages_url
+    }
+    
+    headers = {"Content-Type": "application/json"}
+    
+    delays = [1, 2, 4, 8, 16]
+    
+    for attempt, delay in enumerate(delays):
+        try:
+            response = requests.post(evaluation_url, json=payload, headers=headers, timeout=30)
+            if response.status_code == 200:
+                return True
+            print(f"Attempt {attempt + 1} failed with status {response.status_code}")
+        except Exception as e:
+            print(f"Attempt {attempt + 1} failed with error: {e}")
+        
+        if attempt < len(delays) - 1:
+            time.sleep(delay)
+    
+    return False
+
+@app.route('/api/deploy', methods=['POST'])
+def deploy():
+    """Main endpoint to receive task requests"""
+    
+    try:
+        data = request.get_json()
+        
+        # Validate required fields
+        required_fields = ['email', 'secret', 'task', 'round', 'nonce', 'brief', 'checks', 'evaluation_url']
+        for field in required_fields:
+            if field not in data:
+                return jsonify({"error": f"Missing field: {field}"}), 400
+        
+        # Verify secret
+        if not verify_secret(data['secret']):
+            return jsonify({"error": "Invalid secret"}), 403
+        
+        # Verify email
+        if data['email'] != STUDENT_EMAIL:
+            return jsonify({"error": "Email mismatch"}), 403
+        
+        print(f"Processing task {data['task']} round {data['round']}")
+        
+        # Extract data
+        task_id = data['task']
+        round_num = data['round']
+        brief = data['brief']
+        checks = data['checks']
+        attachments = data.get('attachments', [])
+        evaluation_url = data['evaluation_url']
+        nonce = data['nonce']
+        email = data['email']
+        
+        # Generate README
+        readme_content = generate_readme(brief, checks, task_id)
+        
+        # Generate app with LLM
+        html_content = generate_app_with_llm(brief, checks, attachments)
+        
+        # Extract just the HTML if wrapped in markdown
+        if "```html" in html_content:
+            html_content = re.search(r'```html\n(.*?)```', html_content, re.DOTALL).group(1)
+        elif "```" in html_content:
+            html_content = re.search(r'```\n(.*?)```', html_content, re.DOTALL).group(1)
+        
+        # Create repo and deploy
+        repo_url, commit_sha, pages_url = create_github_repo(task_id, html_content, readme_content)
+        
+        print(f"Deployed to {pages_url}")
+        
+        # Notify evaluation API
+        success = notify_evaluation(
+            evaluation_url, email, task_id, round_num, 
+            nonce, repo_url, commit_sha, pages_url
+        )
+        
+        if success:
+            print("Successfully notified evaluation API")
+        else:
+            print("Failed to notify evaluation API after all retries")
+        
+        return jsonify({
+            "status": "success",
+            "repo_url": repo_url,
+            "commit_sha": commit_sha,
+            "pages_url": pages_url
+        }), 200
+        
+    except Exception as e:
+        print(f"Error: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/health', methods=['GET'])
+def health():
+    """Health check endpoint"""
+    return jsonify({"status": "healthy"}), 200
+
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000, debug=True)                                                                       requirements . txt :                                                                                              from flask import Flask, request, jsonify
+import os
+import json
+import hashlib
+import subprocess
+import requests
+import time
+from datetime import datetime
+import anthropic
+import base64
+import re
+
+app = Flask(__name__)
+
+# Configuration
+STUDENT_EMAIL = os.getenv("STUDENT_EMAIL", "student@example.com")
+STUDENT_SECRET = os.getenv("STUDENT_SECRET", "your-secret-here")
+GITHUB_TOKEN = os.getenv("GITHUB_TOKEN")
+GITHUB_USERNAME = os.getenv("GITHUB_USERNAME")
+ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY")
+
+client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
+
+def verify_secret(secret):
+    """Verify the request secret matches our stored secret"""
+    return secret == STUDENT_SECRET
+
+def generate_app_with_llm(brief, checks, attachments):
+    """Use Claude to generate the application code"""
+    
+    # Prepare attachment information
+    attachment_info = ""
+    for att in attachments:
+        attachment_info += f"\n- {att['name']}: {att['url'][:100]}..."
+    
+    prompt = f"""You are an expert web developer. Create a complete, production-ready single-page web application based on this brief:
+
+BRIEF: {brief}
+
+CHECKS (your app must pass these):
+{chr(10).join(f'- {check}' for check in checks)}
+
+ATTACHMENTS:
+{attachment_info}
+
+Requirements:
+1. Create a single HTML file with embedded CSS and JavaScript
+2. Use CDN links for any libraries (Bootstrap, marked, highlight.js, etc.)
+3. Make it clean, professional, and fully functional
+4. Handle errors gracefully
+5. Include comments explaining key sections
+6. Ensure all check requirements are met
+
+Return ONLY the complete HTML code, no explanations."""
+
+    message = client.messages.create(
+        model="claude-sonnet-4-20250514",
+        max_tokens=4000,
+        messages=[{"role": "user", "content": prompt}]
+    )
+    
+    return message.content[0].text
+
+def create_github_repo(task_id, html_content, readme_content):
+    """Create a GitHub repository and push code"""
+    
+    repo_name = f"task-{task_id}"
+    
+    # Create local directory
+    os.makedirs(repo_name, exist_ok=True)
+    os.chdir(repo_name)
+    
+    # Initialize git
+    subprocess.run(["git", "init"], check=True)
+    subprocess.run(["git", "config", "user.name", GITHUB_USERNAME], check=True)
+    subprocess.run(["git", "config", "user.email", STUDENT_EMAIL], check=True)
+    
+    # Write files
+    with open("index.html", "w") as f:
+        f.write(html_content)
+    
+    with open("README.md", "w") as f:
+        f.write(readme_content)
+    
+    # Add MIT License
+    mit_license = """MIT License
+
+Copyright (c) 2025
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE."""
+    
+    with open("LICENSE", "w") as f:
+        f.write(mit_license)
+    
+    # Commit
+    subprocess.run(["git", "add", "."], check=True)
+    subprocess.run(["git", "commit", "-m", "Initial commit"], check=True)
+    
+    # Create GitHub repo via API
+    headers = {
+        "Authorization": f"token {GITHUB_TOKEN}",
+        "Accept": "application/vnd.github.v3+json"
+    }
+    
+    data = {
+        "name": repo_name,
+        "description": f"Generated app for task {task_id}",
+        "private": False,
+        "auto_init": False
+    }
+    
+    response = requests.post(
+        "https://api.github.com/user/repos",
+        headers=headers,
+        json=data
+    )
+    
+    if response.status_code not in [200, 201]:
+        raise Exception(f"Failed to create repo: {response.text}")
+    
+    repo_data = response.json()
+    repo_url = repo_data["html_url"]
+    
+    # Push to GitHub
+    remote_url = f"https://{GITHUB_TOKEN}@github.com/{GITHUB_USERNAME}/{repo_name}.git"
+    subprocess.run(["git", "remote", "add", "origin", remote_url], check=True)
+    subprocess.run(["git", "branch", "-M", "main"], check=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], check=True)
+    
+    # Enable GitHub Pages
+    pages_data = {
+        "source": {
+            "branch": "main",
+            "path": "/"
+        }
+    }
+    
+    pages_response = requests.post(
+        f"https://api.github.com/repos/{GITHUB_USERNAME}/{repo_name}/pages",
+        headers=headers,
+        json=pages_data
+    )
+    
+    # Get commit SHA
+    commit_sha = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+    
+    # Return to parent directory
+    os.chdir("..")
+    
+    pages_url = f"https://{GITHUB_USERNAME}.github.io/{repo_name}/"
+    
+    return repo_url, commit_sha, pages_url
+
+def generate_readme(brief, checks, task_id):
+    """Generate a professional README.md"""
+    
+    prompt = f"""Create a professional README.md for a web application with this brief:
+
+{brief}
+
+The app must meet these requirements:
+{chr(10).join(f'- {check}' for check in checks)}
+
+Include these sections:
+1. Project Title and Description
+2. Features
+3. Setup Instructions
+4. Usage Guide
+5. Code Explanation (brief overview of how it works)
+6. License (mention MIT)
+
+Make it clear, professional, and helpful."""
+
+    message = client.messages.create(
+        model="claude-sonnet-4-20250514",
+        max_tokens=2000,
+        messages=[{"role": "user", "content": prompt}]
+    )
+    
+    return message.content[0].text
+
+def notify_evaluation(evaluation_url, email, task, round_num, nonce, repo_url, commit_sha, pages_url):
+    """Send notification to evaluation API with exponential backoff"""
+    
+    payload = {
+        "email": email,
+        "task": task,
+        "round": round_num,
+        "nonce": nonce,
+        "repo_url": repo_url,
+        "commit_sha": commit_sha,
+        "pages_url": pages_url
+    }
+    
+    headers = {"Content-Type": "application/json"}
+    
+    delays = [1, 2, 4, 8, 16]
+    
+    for attempt, delay in enumerate(delays):
+        try:
+            response = requests.post(evaluation_url, json=payload, headers=headers, timeout=30)
+            if response.status_code == 200:
+                return True
+            print(f"Attempt {attempt + 1} failed with status {response.status_code}")
+        except Exception as e:
+            print(f"Attempt {attempt + 1} failed with error: {e}")
+        
+        if attempt < len(delays) - 1:
+            time.sleep(delay)
+    
+    return False
+
+@app.route('/api/deploy', methods=['POST'])
+def deploy():
+    """Main endpoint to receive task requests"""
+    
+    try:
+        data = request.get_json()
+        
+        # Validate required fields
+        required_fields = ['email', 'secret', 'task', 'round', 'nonce', 'brief', 'checks', 'evaluation_url']
+        for field in required_fields:
+            if field not in data:
+                return jsonify({"error": f"Missing field: {field}"}), 400
+        
+        # Verify secret
+        if not verify_secret(data['secret']):
+            return jsonify({"error": "Invalid secret"}), 403
+        
+        # Verify email
+        if data['email'] != STUDENT_EMAIL:
+            return jsonify({"error": "Email mismatch"}), 403
+        
+        print(f"Processing task {data['task']} round {data['round']}")
+        
+        # Extract data
+        task_id = data['task']
+        round_num = data['round']
+        brief = data['brief']
+        checks = data['checks']
+        attachments = data.get('attachments', [])
+        evaluation_url = data['evaluation_url']
+        nonce = data['nonce']
+        email = data['email']
+        
+        # Generate README
+        readme_content = generate_readme(brief, checks, task_id)
+        
+        # Generate app with LLM
+        html_content = generate_app_with_llm(brief, checks, attachments)
+        
+        # Extract just the HTML if wrapped in markdown
+        if "```html" in html_content:
+            html_content = re.search(r'```html\n(.*?)```', html_content, re.DOTALL).group(1)
+        elif "```" in html_content:
+            html_content = re.search(r'```\n(.*?)```', html_content, re.DOTALL).group(1)
+        
+        # Create repo and deploy
+        repo_url, commit_sha, pages_url = create_github_repo(task_id, html_content, readme_content)
+        
+        print(f"Deployed to {pages_url}")
+        
+        # Notify evaluation API
+        success = notify_evaluation(
+            evaluation_url, email, task_id, round_num, 
+            nonce, repo_url, commit_sha, pages_url
+        )
+        
+        if success:
+            print("Successfully notified evaluation API")
+        else:
+            print("Failed to notify evaluation API after all retries")
+        
+        return jsonify({
+            "status": "success",
+            "repo_url": repo_url,
+            "commit_sha": commit_sha,
+            "pages_url": pages_url
+        }), 200
+        
+    except Exception as e:
+        print(f"Error: {str(e)}")
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/health', methods=['GET'])
+def health():
+    """Health check endpoint"""
+    return jsonify({"status": "healthy"}), 200
+
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=5000, debug=True)                                                                   project documentation :                                                                                                       LLM Code Deployment Project
+An automated system that receives task briefs, generates web applications using Claude AI, deploys them to GitHub Pages, and notifies evaluation endpoints.
+Overview
+This project implements a complete automation pipeline:
+
+Receives task requests via REST API
+Generates application code using Claude (Anthropic LLM)
+Creates GitHub repositories with proper structure
+Deploys to GitHub Pages
+Notifies evaluation endpoints with deployment details
+
+Features
+
+✅ REST API endpoint for receiving task requests
+✅ Secret-based authentication
+✅ LLM-powered code generation (Claude Sonnet 4)
+✅ Automated GitHub repository creation
+✅ GitHub Pages deployment
+✅ Automatic README generation
+✅ MIT License inclusion
+✅ Retry logic with exponential backoff
+✅ Support for multiple rounds (build & revise)
+
+Architecture
+Task Request → Verification → LLM Generation → Repo Creation → Pages Deploy → Evaluation Notify
+Quick Start
+1. Install Dependencies
+bash# Create virtual environment
+python -m venv venv
+source venv/bin/activate  # or venv\Scripts\activate on Windows
+
+# Install packages
+pip install -r requirements.txt
+2. Configure Environment
+Create .env file:
+envSTUDENT_EMAIL=your-email@example.com
+STUDENT_SECRET=your-secret-key
+GITHUB_TOKEN=ghp_your_token
+GITHUB_USERNAME=your-username
+ANTHROPIC_API_KEY=sk-ant-your-key
+3. Run the Server
+bashpython app.py
+Server starts on http://localhost:5000
+API Endpoints
+POST /api/deploy
+Receives task requests and triggers the deployment pipeline.
+Request Body:
+json{
+  "email": "student@example.com",
+  "secret": "your-secret",
+  "task": "task-id-123",
+  "round": 1,
+  "nonce": "unique-nonce",
+  "brief": "Create a Bootstrap page that...",
+  "checks": [
+    "Page has Bootstrap loaded",
+    "Title matches requirement"
+  ],
+  "evaluation_url": "https://eval.example.com/notify",
+  "attachments": [
+    {
+      "name": "data.csv",
+      "url": "data:text/csv;base64,..."
+    }
+  ]
+}
+Response:
+json{
+  "status": "success",
+  "repo_url": "https://github.com/user/task-id-123",
+  "commit_sha": "abc123...",
+  "pages_url": "https://user.github.io/task-id-123/"
+}
+GET /health
+Health check endpoint.
+Response:
+json{
+  "status": "healthy"
+}
+How It Works
+1. Request Verification
+
+Validates required fields
+Checks secret matches configured value
+Verifies email matches student email
+
+2. Code Generation
+The system sends a prompt to Claude with:
+
+Task brief
+Evaluation checks
+Attachment information
+
+Claude generates a complete HTML application with:
+
+Embedded CSS and JavaScript
+CDN-loaded libraries
+Error handling
+Clean, commented code
+
+3. Repository Creation
+
+Creates local Git repository
+Writes index.html, README.md, and LICENSE
+Commits all files
+Creates GitHub repository via API
+Pushes code to GitHub
+Enables GitHub Pages
+
+4. README Generation
+Uses Claude to create a professional README with:
+
+Project description
+Features list
+Setup instructions
+Usage guide
+Code explanation
+License information
+
+5. Evaluation Notification
+Posts deployment details to evaluation URL with retry logic:
+
+5 attempts with exponential backoff (1, 2, 4, 8, 16 seconds)
+Handles network failures gracefully
+Returns success/failure status
+
+Example Tasks
+The system can handle various task types:
+Sum of Sales
+json{
+  "brief": "Create a page that sums sales from data.csv",
+  "checks": [
+    "Bootstrap 5 loaded",
+    "#total-sales element exists",
+    "Correct sum displayed"
+  ]
+}
+Markdown to HTML
+json{
+  "brief": "Convert Markdown to HTML with syntax highlighting",
+  "checks": [
+    "marked.js loaded",
+    "highlight.js loaded",
+    "#markdown-output contains HTML"
+  ]
+}
+GitHub User Info
+json{
+  "brief": "Fetch and display GitHub user creation date",
+  "checks": [
+    "Form with correct ID",
+    "#github-created-at shows date",
+    "API call to github.com"
+  ]
+}
+File Structure
+project/
+├── app.py              # Main Flask application
+├── requirements.txt    # Python dependencies
+├── .env               # Environment variables (not in git)
+├── .env.example       # Example environment file
+├── .gitignore         # Git ignore rules
+├── README.md          # This file
+├── SETUP.md           # Detailed setup guide
+└── task-*/            # Generated repositories (temporary)
+Environment Variables
+VariableDescriptionExampleSTUDENT_EMAILYour email addressstudent@example.comSTUDENT_SECRETAuthentication secretmy-secret-key-123GITHUB_TOKENGitHub Personal Access Tokenghp_abc123...GITHUB_USERNAMEGitHub usernameyourusernameANTHROPIC_API_KEYClaude API keysk-ant-abc123...
+GitHub Token Permissions
+Your GitHub token needs these scopes:
+
+✅ repo (all repository permissions)
+✅ workflow (for GitHub Actions)
+✅ admin:repo_hook (for webhooks)
+
+Dependencies
+
+Flask 3.0.0 - Web framework
+requests 2.31.0 - HTTP library
+anthropic 0.39.0 - Claude AI SDK
+python-dotenv 1.0.0 - Environment variable management
+gunicorn 21.2.0 - Production WSGI server
+
+Deployment
+Local Development
+bashpython app.py
+Production (Gunicorn)
+bashgunicorn app:app --bind 0.0.0.0:5000 --workers 4
+Using Ngrok (for testing)
+bash# Terminal 1
+python app.py
+
+# Terminal 2
+ngrok http 5000
+Cloud Platforms
+See SETUP.md for detailed deployment guides for:
+
+Railway.app
+Render.com
+Heroku
+Other platforms
+
+Testing
+Manual Test
+bashcurl -X POST http://localhost:5000/api/deploy \
+  -H "Content-Type: application/json" \
+  -d @test-request.json
+Test Request File (test-request.json)
+json{
+  "email": "your-email@example.com",
+  "secret": "your-secret",
+  "task": "test-001",
+  "round": 1,
+  "nonce": "test-nonce",
+  "brief": "Create a Bootstrap hello world page",
+  "checks": ["Page loads", "Bootstrap loaded"],
+  "evaluation_url": "https://httpbin.org/post",
+  "attachments": []
+}
+Troubleshooting
+"Invalid secret" error
+
+Check .env file has correct STUDENT_SECRET
+Ensure request JSON includes correct secret
+
+GitHub API fails
+
+Verify token hasn't expired
+Check token has correct permissions
+Ensure username is correct
+
+LLM generation fails
+
+Verify Anthropic API key is valid
+Check you have available credits
+Review API rate limits
+
+Pages not deploying
+
+Wait 1-2 minutes after creation
+Check repository Settings → Pages
+Ensure main branch exists
+
+Security Best Practices
+
+Never commit .env file
+Use strong secrets for authentication
+Rotate tokens regularly
+Review generated code before deploying
+Keep dependencies updated
+Use HTTPS in production
+Implement rate limiting for production use
+
+Limitations
+
+Generates single-page applications only
+GitHub Pages has size limits (1GB recommended)
+API rate limits apply (GitHub, Anthropic)
+No database or backend processing
+Limited to static content
+
+Future Enhancements
+
+ Add database for tracking tasks
+ Implement task queue system
+ Add webhook support for updates
+ Support multiple LLM providers
+ Add comprehensive test suite
+ Implement caching for repeated tasks
+ Add monitoring and alerting
+ Support private repositories
+
+Contributing
+This is a course project. For the evaluation system components, refer to the project specification document.
+License
+MIT License - See LICENSE file for details
+Acknowledgments
+
+Built with Claude AI by Anthropic
+Uses GitHub API for repository management
+Flask web framework
+Bootstrap for generated UIs
+
+Contact
+For questions about this implementation, refer to the course materials or contact the instructors.
+
+Built for TDS LLM Code Deployment Project                                                                                      test.py :                                                                                                                                         import requests
+import json
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+# Configuration
+API_URL = os.getenv("API_URL", "http://localhost:5000/api/deploy")
+STUDENT_EMAIL = os.getenv("STUDENT_EMAIL")
+STUDENT_SECRET = os.getenv("STUDENT_SECRET")
+
+def test_health_check():
+    """Test health endpoint"""
+    print("\n=== Testing Health Check ===")
+    try:
+        response = requests.get("http://localhost:5000/health")
+        print(f"Status: {response.status_code}")
+        print(f"Response: {response.json()}")
+        return response.status_code == 200
+    except Exception as e:
+        print(f"Error: {e}")
+        return False
+
+def test_simple_task():
+    """Test a simple task deployment"""                                                                                                                                                                                                                               requirements . txt :                                                                                                                  flask==3.0.0
+requests==2.31.0
+anthropic==0.39.0
+python-dotenv==1.0.0
+gunicorn==21.2.0
