@@ -47,11 +47,21 @@ client = OpenAI(api_key=OPENAI_API_KEY)
 # Initialize GitHub client if token is available
 github_client = Github(GITHUB_TOKEN) if GITHUB_TOKEN else None
 
-@app.route('/api/request', methods=['POST'])
+@app.route('/api/request', methods=['POST', 'GET'])
 def handle_request():
     """
     API endpoint to handle incoming requests for app generation
     """
+    if request.method == 'GET':
+        return jsonify({
+            "message": "API is working! Please use POST method with the following JSON structure:",
+            "example": {
+                "secret": "TDS_SECRET_KEY_2023",
+                "app_name": "YourAppName",
+                "app_description": "Your app description"
+            }
+        }), 200
+        
     try:
         # Parse the request data
         data = request.json
